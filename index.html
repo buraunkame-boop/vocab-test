@@ -202,6 +202,30 @@
   .feedback .kaisetsu { margin: 8px 0 0; font-size: 15px; }
   .feedback .src { margin: 6px 0 0; font-size: 12px; color: var(--red); font-weight: 700; }
   .qcard.is-choice .judge::before { opacity: .25 !important; }
+  /* 問題数（4択＋書き取り） */
+  .count-row { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+  .cnt { display: flex; flex-direction: column; gap: 2px; border: 1.5px solid var(--rule); border-radius: 8px; padding: 8px 10px; }
+  .cnt-name { font-weight: 700; font-size: 14px; }
+  .cnt-name small { display: block; font-weight: 400; font-size: 11px; color: var(--ink-soft); }
+  .cnt-in { display: flex; align-items: baseline; gap: 6px; font-size: 13px; }
+  .cnt-in .field { padding: 4px 2px; text-align: center; }
+  /* 書き取り */
+  .qcard.is-write .ja-q { font-family: var(--mincho); font-size: clamp(22px, 6.4vw, 28px); font-weight: 700; margin: 6px 0 4px; line-height: 1.45; }
+  .qcard .tag + .tag { margin-left: 4px; }
+  .hint-line { font-size: 15px; color: var(--navy); margin: 6px 0 0; letter-spacing: .06em; }
+  .hint-line span { font-family: var(--latin); }
+  .write-form { display: flex; gap: 8px; margin-top: 14px; }
+  .write-in { flex: 1; min-width: 0; font-family: var(--latin); font-size: 22px; padding: 10px 14px; border: 2px solid var(--rule); border-radius: 12px; background: var(--paper); color: var(--ink); }
+  .write-in:focus { border-color: var(--navy); outline: none; }
+  .write-in.ok { border-color: var(--red); background: var(--red-bg); color: var(--ink); }
+  .write-in.ng { border-color: var(--navy); background: var(--navy-bg); text-decoration: line-through; color: var(--ink); }
+  .write-form .btn { min-height: 52px; padding: 0 18px; flex: 0 0 auto; }
+  .write-tools { display: flex; justify-content: space-between; align-items: center; gap: 4px 10px; margin-top: 8px; flex-wrap: wrap; }
+  .write-tools .linkish { margin-left: 0; }
+  .feedback .say-btn { margin-left: 6px; vertical-align: middle; }
+  .feedback .typed-line { margin: 6px 0 2px; font-size: 14px; }
+  .feedback .typed-line s, .wordlist .typed s { font-family: var(--latin); }
+  .wordlist .typed { font-size: 12px; color: var(--navy); margin-left: auto; white-space: nowrap; }
   .list-note { margin: 8px 0 0; font-size: 13px; color: var(--navy); font-weight: 600; }
 
   .judge { position: absolute; inset: 0; display: grid; place-items: center; pointer-events: none; font-family: var(--hand); font-weight: 600; line-height: 1; }
@@ -483,10 +507,20 @@ function startQuiz(list, nos, mode, meta) {
   // base = はじめる前の合格語数（結果画面で「何%→何%」を出すため。復習はリスト全体）
   const base = countStates(list, loadProgress(list.id), meta.s ?? list.minNo, meta.e ?? list.maxNo).p;
   // 多義語のテストは本番と同じく番号順（1回分の 1〜5 の順）。それ以外はばらばらに
-  const order = list.kind === "choice" && mode === "test" ? nos.slice().sort((a, b) => a - b) : shuffle(nos.slice());
+  // 書き取り（meta.write の単語）は、4択をすべて出したあとにまとめて出す
+  const wset = new Set(meta.write || []);
+  const order = list.kind === "choice" && mode === "test" ? nos.slice().sort((a, b) => a - b)
+    : wset.size ? [...shuffle(nos.filter((n) => !wset.has(n))), ...shuffle(nos.filter((n) => wset.has(n)))]
+    : shuffle(nos.slice());
   const quiz = { l: list.id, mode, ...meta, base, queue: order, i: 0, log: [], passed: [], t0: Date.now(), cur: null, done: false };
   store.set(QUIZ_KEY, quiz);
   if (location.hash === "#quiz") route(); else location.hash = "#quiz";
+}
+// 4択 nc 問のあとに書き取り nw 問（同じ単語は2回出さない。まだ合格していない単語を優先）
+function startMixed(list, s, e, nc, nw) {
+  const sel = shuffle(pickNos(list, s, e, nc + nw));
+  const c = Math.min(nc, sel.length);
+  startQuiz(list, sel, "test", { s, e, nc, nw, write: sel.slice(c) });
 }
 function startReview(list) {
   const nos = shuffle(markedWords(list).map((w) => w.no)).slice(0, REVIEW_MAX);
@@ -500,7 +534,7 @@ function showHome() {
   const prefs = store.get("vt3:prefs") || {};
   const list = findList(prefs.l) || LISTS[0];
   const range = (prefs.ranges && prefs.ranges[list.id]) || {};
-  const s0 = range.s || list.minNo, e0 = range.e || list.maxNo, n0 = range.n || list.block || 20;
+  const s0 = range.s || list.minNo, e0 = range.e || list.maxNo, n0 = range.n ?? (list.block || 20), w0 = range.w ?? 0;
   const U = list.unit;
   const marked = markedWords(list);
   const prog = loadProgress(list.id);
@@ -570,7 +604,14 @@ function showHome() {
         </div>
         <div class="range-stat" id="rangeStat"></div>
       </div>
-      <div class="form-row"><label class="label" for="n">問題数</label><input class="field" id="n" type="number" inputmode="numeric" min="1" value="${n0}"></div>
+      <div class="form-row"><span class="label">問題数</span>
+        ${list.kind === "choice" ? `<input class="field" id="n" type="number" inputmode="numeric" min="1" value="${n0}" aria-label="問題数">` : `
+        <div class="count-row">
+          <label class="cnt"><span class="cnt-name">4択<small>英語 → 日本語を選ぶ</small></span><span class="cnt-in"><input class="field" id="n" type="number" inputmode="numeric" min="0" value="${n0}">問</span></label>
+          <label class="cnt"><span class="cnt-name">書き取り<small>日本語 → 英語を書く</small></span><span class="cnt-in"><input class="field" id="nw" type="number" inputmode="numeric" min="0" value="${w0}">問</span></label>
+        </div>
+        <p class="small muted" style="margin:6px 0 0">4択のあとに書き取りが出ます。出さない形式は 0 にしてください。</p>`}
+      </div>
       <p class="hint" id="hint" role="alert"></p>
       <button class="btn wide" id="start">テストをはじめる</button>
 
@@ -602,6 +643,7 @@ function showHome() {
     s: parseInt(document.getElementById("s").value, 10),
     e: parseInt(document.getElementById("e").value, 10),
     n: parseInt(document.getElementById("n").value, 10),
+    w: document.getElementById("nw") ? parseInt(document.getElementById("nw").value, 10) || 0 : 0,
   });
   const bookLink = document.getElementById("book");
   const sIn = document.getElementById("s"), eIn = document.getElementById("e");
@@ -632,12 +674,12 @@ function showHome() {
     const r = readRange();
     const hint = document.getElementById("hint");
     if (!(r.s >= 1 && r.e >= r.s)) { hint.textContent = `範囲は ${list.minNo}〜${list.maxNo} の間で、開始 ≦ 終了 にしてください`; return; }
-    if (!(r.n >= 1)) { hint.textContent = "問題数を入れてください"; return; }
+    if (!(r.n >= 0) || !(r.w >= 0) || r.n + r.w < 1) { hint.textContent = "問題数を入れてください"; return; }
     const target = list.W.filter((w) => w.no >= r.s && w.no <= r.e);
     if (!target.length) { hint.textContent = `この範囲に単語がありません（No.${list.minNo}〜${list.maxNo}）`; return; }
-    const ranges = { ...((store.get("vt3:prefs") || {}).ranges || {}), [list.id]: { s: r.s, e: r.e, n: r.n } };
+    const ranges = { ...((store.get("vt3:prefs") || {}).ranges || {}), [list.id]: { s: r.s, e: r.e, n: r.n, w: r.w } };
     savePrefs({ l: list.id, ranges });
-    startQuiz(list, pickNos(list, r.s, r.e, r.n), "test", { s: r.s, e: r.e });
+    startMixed(list, r.s, r.e, r.n, r.w);
   });
 
   const reviewBtn = document.getElementById("review");
@@ -656,6 +698,7 @@ function renderQuiz(quiz) {
   const isChoice = list.kind === "choice";
   const no = quiz.queue[quiz.i];
   const w = list.byNo.get(no);
+  if (!isChoice && !isReview && Array.isArray(quiz.write) && quiz.write.includes(no)) return renderWrite(quiz, list, w);
   if (!quiz.cur || quiz.cur.i !== quiz.i) {
     quiz.cur = { i: quiz.i, no, ...makeQuestion(list.W, w) };
     store.set(QUIZ_KEY, quiz);
@@ -774,6 +817,116 @@ function renderQuiz(quiz) {
   }
 }
 
+// ================= 書き取り（日本語 → 英単語を書く） =================
+const normAns = (t) => String(t).normalize("NFKC").toLowerCase().replace(/[’‘`]/g, "'")
+  .replace(/\s+/g, " ").replace(/^[\s"“”]+|[\s"“”.。、,，!?！？]+$/g, "").trim();
+
+function renderWrite(quiz, list, w) {
+  const no = w.no;
+  const rec = loadProgress(list.id)[no] || { s: 0 };
+  const streakNow = Math.min(rec.s, PASS_STREAK);
+  const nWrite = quiz.write.length;
+  const kWrite = quiz.queue.slice(0, quiz.i + 1).filter((n) => quiz.write.includes(n)).length;
+  const countText = `${quiz.i + 1} / ${quiz.queue.length}`;
+  const pct = (quiz.i / quiz.queue.length) * 100;
+  const hintText = `${w.en[0]}${" _".repeat(w.en.length - 1)}（${w.en.length}文字）`;
+  document.title = `${countText}　書き取り　英単語テスト`;
+
+  $app.innerHTML = `
+    <section class="quiz" id="quiz">
+      <div class="qbar">
+        <button class="quit" id="quit">✕ やめる</button>
+        <span class="count">${countText}</span>
+        <span class="streak" title="合格まで">${rec.m ? `${"●".repeat(streakNow)}${"○".repeat(PASS_STREAK - streakNow)}` : ""}</span>
+      </div>
+      <div class="track"><div style="width:${pct}%"></div></div>
+      <div class="qcard is-write" id="card">
+        <div class="qno">No.${w.no}<span class="tag">書き取り ${kWrite}/${nWrite}</span>${rec.m ? '<span class="tag">×印</span>' : ""}</div>
+        <p class="inst">次の意味の英単語を書きなさい。</p>
+        <p class="ja-q">${esc(w.ja)}</p>
+        <p class="hint-line" id="hintLine" hidden>ヒント：<span lang="en">${esc(hintText)}</span></p>
+        <div class="judge" id="judge" aria-hidden="true"></div>
+      </div>
+      <form class="write-form" id="wform" autocomplete="off">
+        <input class="write-in" id="ans" type="text" lang="en" autocapitalize="none" autocorrect="off" autocomplete="off" spellcheck="false" enterkeyhint="done" placeholder="英単語を入力" aria-label="英単語を入力">
+        <button class="btn" id="submit" type="submit">答える</button>
+      </form>
+      <div class="write-tools">
+        <button class="linkish" id="showHint" type="button">ヒント（頭文字）を見る</button>
+        <span class="muted small">英字キーボードで入力してください</span>
+      </div>
+      <div id="after"></div>
+    </section>`;
+
+  const input = document.getElementById("ans");
+  const after = document.getElementById("after");
+  const showHint = () => { document.getElementById("hintLine").hidden = false; document.getElementById("showHint").hidden = true; };
+  document.getElementById("showHint").addEventListener("click", () => { showHint(); input.focus(); });
+  document.getElementById("quit").addEventListener("click", () => {
+    confirmBox("途中でやめますか？ここまでの記録は残ります。ホームの「続きから」で再開できます。", "やめる", () => { location.hash = ""; });
+  });
+  input.focus();
+
+  let answered = false, altWarned = false;
+  const next = () => renderQuiz(quiz);
+  keyHandler = (ev) => {
+    if (answered && ev.key === "Enter") { const nx = document.getElementById("next"); if (nx) { ev.preventDefault(); nx.click(); } }
+  };
+
+  document.getElementById("wform").addEventListener("submit", (ev) => {
+    ev.preventDefault();
+    if (answered) return;
+    const typed = input.value.trim();
+    const t = normAns(typed);
+    if (!t) { input.focus(); return; }
+    const target = normAns(w.en);
+    if (t !== target && !altWarned) {
+      // 意味が重なる別の単語（例: strict と severe）なら、まちがいにせず、もう一度答えてもらう
+      const alt = list.W.find((x) => x.no !== no && normAns(x.en) === t && overlaps(x.keys, w.keys));
+      if (alt) {
+        altWarned = true;
+        showHint();
+        after.innerHTML = `<div class="feedback"><p class="head-line"><span lang="en">${esc(alt.en)}</span> も似た意味の単語ですが、ここでは別の単語を答えてください。</p><span class="muted small">頭文字のヒントを出しました。</span></div>`;
+        input.select();
+        return;
+      }
+    }
+    answered = true;
+    input.disabled = true;
+    document.getElementById("submit").disabled = true;
+    document.getElementById("quiz").classList.add("answered");
+    const ok = t === target;
+    const r = recordAnswer(list.id, no, ok);
+    quiz.log.push({ no, ok, write: true, typed });
+    if (r.justPassed) quiz.passed.push(no);
+    quiz.i += 1;
+    quiz.cur = null;
+    store.set(QUIZ_KEY, quiz);
+
+    input.classList.add(ok ? "ok" : "ng");
+    document.getElementById("judge").className = `judge ${ok ? "ok" : "ng"}`;
+    if (ok && r.justPassed) {
+      document.getElementById("card").insertAdjacentHTML("beforeend", `<div class="pass-stamp" aria-label="合格">合格</div>`);
+      after.innerHTML = `<div class="feedback pass"><p class="head-line">${PASS_STREAK}回続けて正解！ 合格です</p>${rec.m ? "×印が消えました。" : ""}</div>`;
+      setTimeout(next, 1100);
+    } else if (ok) {
+      after.innerHTML = `<div class="feedback"><p class="head-line">正解！ <span lang="en" class="ans">${esc(w.en)}</span></p>${rec.m ? `<span class="muted small">あと${PASS_STREAK - r.streak}回続けて正解で合格</span>` : ""}</div>`;
+      setTimeout(next, 900);
+    } else {
+      after.innerHTML = `
+        <div class="feedback">
+          <p class="head-line">正解は <span class="ans" lang="en">${esc(w.en)}</span>
+            <button class="say-btn" id="sayAns" type="button">${SPEAKER_SVG}発音</button></p>
+          <p class="typed-line">あなたの答え：<s lang="en">${esc(typed)}</s></p>
+          <span class="muted small">×印を付けました。</span>
+        </div>
+        <div class="next-row"><button class="btn wide" id="next">次へ</button></div>`;
+      document.getElementById("sayAns").addEventListener("click", () => speak(w.en));
+      document.getElementById("next").addEventListener("click", next);
+    }
+  });
+}
+
 function finishQuiz(quiz) {
   keyHandler = null;
   const list = findList(quiz.l);
@@ -786,6 +939,12 @@ function finishQuiz(quiz) {
   }
   const total = quiz.log.length;
   const correct = quiz.log.filter((x) => x.ok).length;
+  const hasWrite = !isReview && Array.isArray(quiz.write) && quiz.write.length > 0;
+  const wLog = quiz.log.filter((x) => x.write), cLog = quiz.log.filter((x) => !x.write);
+  const wrongInfo = (no) => {
+    const x = quiz.log.find((l) => l.no === no && !l.ok && l.write);
+    return x ? `<span class="typed">書き取り${x.typed ? `：<s lang="en">${esc(x.typed)}</s>` : ""}</span>` : "";
+  };
   const wrongNos = [...new Set(quiz.log.filter((x) => !x.ok).map((x) => x.no))];
   const sec = Math.round((quiz.ms || 0) / 1000);
   const time = `${Math.floor(sec / 60)}分${sec % 60}秒`;
@@ -809,7 +968,8 @@ function finishQuiz(quiz) {
         ? `<p class="score-big"><strong>${quiz.passed.length}</strong><span>${U} 合格</span></p>
            <p class="score-meta">${total}回答えました・${time}</p>`
         : `<p class="score-big"><strong>${correct}</strong><span>/ ${total}</span></p>
-           <p class="score-meta">正答率 ${total ? Math.round((correct / total) * 100) : 0}%・${time}</p>`}
+           <p class="score-meta">正答率 ${total ? Math.round((correct / total) * 100) : 0}%・${time}</p>
+           ${hasWrite ? `<p class="score-meta">4択 ${cLog.filter((x) => x.ok).length}/${cLog.length}　書き取り ${wLog.filter((x) => x.ok).length}/${wLog.length}</p>` : ""}`}
       <div class="chips">
         ${quiz.passed.length ? `<span class="pass-chip">合格 ${quiz.passed.length}${U}</span>` : ""}
         ${!isReview && wrongNos.length ? `<span class="x-chip">×印 ${wrongNos.length}${U}</span>` : ""}
@@ -826,7 +986,7 @@ function finishQuiz(quiz) {
 
       ${!isReview && wrongNos.length ? `
         <h2 class="section-title">まちがえた単語（×印）</h2>
-        <ul class="wordlist">${wrongNos.map((no) => `<li><span class="mk x">×</span><span class="en" lang="en">${esc(word(no).en)}</span><span class="ja">${esc(word(no).ja)}</span></li>`).join("")}</ul>` : ""}
+        <ul class="wordlist">${wrongNos.map((no) => `<li><span class="mk x">×</span><span class="en" lang="en">${esc(word(no).en)}</span><span class="ja">${esc(word(no).ja)}</span>${wrongInfo(no)}</li>`).join("")}</ul>` : ""}
       ${quiz.passed.length ? `
         <h2 class="section-title">合格した単語</h2>
         <ul class="wordlist">${quiz.passed.map((no) => `<li><span class="mk p">○</span><span class="en" lang="en">${esc(word(no).en)}</span><span class="ja">${esc(word(no).ja)}</span></li>`).join("")}</ul>` : ""}
@@ -834,6 +994,7 @@ function finishQuiz(quiz) {
 
       <div class="stack" style="margin-top:24px">
         ${left ? `<button class="btn wide red" id="review">まちがえた問題を解く（×印 ${left}${U}）</button>` : `<p class="score-meta">×印の単語はもうありません</p>`}
+        ${hasWrite && wrongNos.length ? `<button class="btn wide red" id="retryWrong">まちがえた${wrongNos.length}問を同じ形式で解き直す</button>` : ""}
         ${isReview ? "" : `<button class="btn wide" id="again">同じ範囲でもう一度</button>`}
         ${wrongNos.length ? `<a class="btn ghost wide" href="${esc(bookUrl(list.id, isReview ? list.minNo : quiz.s, isReview ? list.maxNo : quiz.e, wrongNos))}">まちがえた単語を単語帳で確認</a>` : ""}
         <button class="btn ghost wide" id="home">ホームへ</button>
@@ -845,7 +1006,12 @@ function finishQuiz(quiz) {
   if (reviewBtn) reviewBtn.addEventListener("click", () => startReview(list));
   const again = document.getElementById("again");
   if (again) again.addEventListener("click", () => {
-    startQuiz(list, pickNos(list, quiz.s, quiz.e, quiz.queue.length), "test", { s: quiz.s, e: quiz.e });
+    if (quiz.nc != null) startMixed(list, quiz.s, quiz.e, quiz.nc, quiz.nw || 0);
+    else startQuiz(list, pickNos(list, quiz.s, quiz.e, quiz.queue.length), "test", { s: quiz.s, e: quiz.e });
+  });
+  const retry = document.getElementById("retryWrong");
+  if (retry) retry.addEventListener("click", () => {
+    startQuiz(list, wrongNos, "test", { s: quiz.s, e: quiz.e, nc: quiz.nc, nw: quiz.nw, write: wrongNos.filter((n) => quiz.write.includes(n)) });
   });
   document.getElementById("home").addEventListener("click", () => { location.hash = ""; });
 }
